@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bluetooth scanner</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#eef1f0;--panel:#fbfcfb;--line:#cbd5d1;--ink:#17211f;--dim:#53625d;--accent:#0b6b58;--on:#fff;--sel:#dcebe5;--bad:#a8321f}
+@media(prefers-color-scheme:dark){:root{--bg:#141a1b;--panel:#1c2425;--line:#3a4a4b;--ink:#e4ebe8;--dim:#9babA6;--accent:#5fd0b3;--on:#0c1f1a;--sel:#24393a;--bad:#ff9c87}}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;-webkit-text-size-adjust:100%}
+.wrap{max-width:680px;margin:auto;padding:calc(18px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+h1{font-size:26px;margin:0 0 4px;line-height:1.15}h2{font-size:22px;margin:0;overflow-wrap:anywhere}h3{font-size:16px;margin:24px 0 6px}p{margin:6px 0}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 14px;min-height:46px}
+button{cursor:pointer;touch-action:manipulation}button:disabled{opacity:.5}
+.main{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}.wide{width:100%}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dim{color:var(--dim)}small{font-size:13px}.err{color:var(--bad)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}.grow{flex:1 1 160px}
+a{color:var(--accent)}
+.notice{background:var(--sel);border-radius:12px;padding:14px 16px;margin:16px 0}.notice ol{padding-left:22px;margin:8px 0}
+#tabs{display:flex;gap:8px;overflow-x:auto;padding:16px 0 4px}#tabs button{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tabs [aria-pressed=true]{background:var(--sel);border-color:var(--accent)}
+#device{margin-top:14px}
+.char{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+code{font:13px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}.val{display:block;background:var(--sel);border-radius:8px;padding:8px 10px;margin-top:10px;font-size:15px}
+details{border-top:1px solid var(--line);margin-top:24px;padding-top:4px}summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}
+textarea{width:100%;min-height:92px;font-family:ui-monospace,Menlo,monospace}
+#log div{padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+</style>
+</head>
+<body><div class="wrap">
+<h1>Bluetooth scanner</h1>
+<p class="dim">Find a nearby device, read its values and send it data.</p>
+<div id="help" class="notice" hidden>
+ <b id="helptitle"></b><div id="helpbody"></div>
+ <div class="row"><button id="copy">Copy this page’s address</button><button id="demo">Try a demo</button></div>
+ <p id="copied" role="status"></p>
+</div>
+<div class="row"><button id="find" class="main wide">Find devices</button></div>
+<p id="status" role="status" class="dim"></p>
+<div id="tabs"></div>
+<div id="device"></div>
+<details id="extra"><summary>Extra services</summary>
+ <p class="dim">For privacy, browsers only show services this page asks for by ID. If your device uses its own, add their IDs here, one per line, then find the device again.</p>
+ <label for="ids">Service IDs</label><textarea id="ids" placeholder="fff0&#10;6e400001-b5a3-f393-e0a9-e50e24dcca9e" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+ <p id="idserr" class="err" role="alert"></p>
+</details>
+<details open><summary>Activity</summary><div id="log"><p class="dim">Requests and replies show up here.</p></div></details>
+</div>
+<script>
+const $ = id => document.getElementById(id)
+// Text from devices is always inserted as text, never as HTML.
+const h = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null)); return e }
+const full = s => /^[0-9a-f]{4}$/.test(s) ? `0000${s}-0000-1000-8000-00805f9b34fb` : s
+
+const SERVICES = {'1800':'Generic Access','1801':'Generic Attribute','1802':'Immediate Alert','1803':'Link Loss','1804':'Tx Power','1805':'Current Time','1808':'Glucose','1809':'Health Thermometer','180a':'Device Information','180d':'Heart Rate','180f':'Battery','1810':'Blood Pressure','1814':'Running Speed and Cadence','1815':'Automation IO','1816':'Cycling Speed and Cadence','1818':'Cycling Power','1819':'Location and Navigation','181a':'Environmental Sensing','181b':'Body Composition','181c':'User Data','181d':'Weight Scale','1822':'Pulse Oximeter','1826':'Fitness Machine',
+ 'fe95':'Xiaomi','fff0':'Vendor service FFF0','ffe0':'Vendor service FFE0','ffd0':'Vendor service FFD0','ffd5':'Vendor service FFD5','ffb0':'Vendor service FFB0','ae30':'Vendor service AE30','6e400001-b5a3-f393-e0a9-e50e24dcca9e':'Nordic UART','49535343-fe7d-4ae5-8fa9-9fafd205e455':'Microchip UART'}
+const CHARS = {'2a00':'Device Name','2a01':'Appearance','2a06':'Alert Level','2a07':'Tx Power Level','2a19':'Battery Level','2a1c':'Temperature Measurement','2a23':'System ID','2a24':'Model Number','2a25':'Serial Number','2a26':'Firmware Version','2a27':'Hardware Version','2a28':'Software Version','2a29':'Manufacturer Name','2a2b':'Current Time','2a35':'Blood Pressure Measurement','2a37':'Heart Rate Measurement','2a38':'Body Sensor Location','2a39':'Heart Rate Control Point','2a6d':'Pressure','2a6e':'Temperature','2a6f':'Humidity','2a9d':'Weight Measurement','6e400002-b5a3-f393-e0a9-e50e24dcca9e':'UART send','6e400003-b5a3-f393-e0a9-e50e24dcca9e':'UART receive'}
+const short = u => /^0000....-0000-1000-8000-00805f9b34fb$/.test(u) ? u.slice(4, 8) : u
+const nameUuid = (map, u, word) => map[short(u)] || `${word} ${short(u).slice(0, 8).toUpperCase()}`
+
+/* ---------- data ---------- */
+const bytesOf = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength)
+const spaced = b => [...b].map(x => x.toString(16).padStart(2, '0')).join(' ')
+function show(b, uuid = '') {
+  if (!b.length) return '(empty)'
+  const id = short(uuid)
+  if (id === '2a19') return b[0] + '%'
+  if (id === '2a37' && b.length > 1) return (b[0] & 1 && b.length > 2 ? b[1] | b[2] << 8 : b[1]) + ' bpm'
+  let t = ''; try { t = new TextDecoder('utf-8', {fatal: true}).decode(b).replace(/\0+$/, '') } catch (e) {}
+  if (t && !/[\x00-\x08\x0e-\x1f\x7f]/.test(t)) return `“${t}”  ·  ${spaced(b)}`
+  return spaced(b) + (b.length === 1 ? `  ·  ${b[0]}` : '')
+}
+function encode(kind, text) {
+  if (kind === 'text') { if (!text) throw Error('Enter something to send.'); return new TextEncoder().encode(text) }
+  if (kind === 'hex') {
+    const x = text.replace(/0x|[\s,:-]/gi, '')
+    if (!x || x.length % 2 || /[^0-9a-f]/i.test(x)) throw Error('Enter hex as pairs, such as 01 ff.')
+    return Uint8Array.from(x.match(/../g), p => parseInt(p, 16))
+  }
+  if (!/^\d+$/.test(text.trim()) || +text > 255) throw Error('Enter a whole number from 0 to 255.')
+  return Uint8Array.of(+text)
+}
+
+/* ---------- state ---------- */
+const devices = new Map()   // id -> {device, name, state, error, services}
+let selected = null, bt = navigator.bluetooth
+function log(who, text, bad) {
+  const box = $('log'); box.querySelector('p')?.remove()
+  box.prepend(h('div', {className: bad ? 'err' : ''}, h('small', {className: 'dim'}, new Date().toLocaleTimeString() + '  '), `${who}: ${text}`))
+  while (box.children.length > 200) box.lastChild.remove()
+}
+const timed = (p, ms, text) => { let t; return Promise.race([p, new Promise((_, no) => t = setTimeout(() => no(Error(text)), ms))]).finally(() => clearTimeout(t)) }
+// Devices answer one request at a time, so requests wait their turn.
+function queue(d, job) {
+  const run = (d.tail || Promise.resolve()).then(() => timed(job(), 15000, 'No answer from the device.'))
+  d.tail = run.catch(() => {}); return run
+}
+async function act(d, label, job) {
+  d.error = ''; note(d)
+  try { return {value: await queue(d, job)} }
+  catch (e) { d.error = `${label} failed. ${e.message || e}`; log(d.name, d.error, true); note(d); return null }
+}
+
+function serviceIds() {
+  const lines = $('ids').value.toLowerCase().split(/[\s,]+/).filter(Boolean).map(s => s.replace(/^0x/, ''))
+  const bad = lines.find(s => !/^([0-9a-f]{4}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(s))
+  $('idserr').textContent = bad ? `“${bad}” isn’t a service ID. Use 4 characters, such as fff0, or the full 36.` : ''
+  if (bad) { $('extra').open = true; return null }
+  return [...new Set([...Object.keys(SERVICES), ...lines].map(full))]
+}
+
+$('find').onclick = async () => {
+  const ids = serviceIds(); if (!ids) return
+  $('status').textContent = ''
+  try {
+    const device = await bt.requestDevice({acceptAllDevices: true, optionalServices: ids})
+    let d = devices.get(device.id)
+    if (!d) {
+      d = {id: device.id, name: device.name || 'Unnamed device', state: 'off', services: []}
+      devices.set(d.id, d)
+    }
+    if (d.device !== device) {
+      d.device = device
+      device.addEventListener('gattserverdisconnected', () => dropped(d, device))
+    }
+    selected = d.id; draw()
+    if (d.state === 'off') connect(d)
+  } catch (e) {
+    if (e.name === 'NotFoundError' || /cancel/i.test(e.message || e)) $('status').textContent = 'No device chosen.'
+    else { $('status').textContent = `Couldn’t search. ${e.message || e} Check that Bluetooth is on and allowed for this browser.`; log('Search', e.message || String(e), true) }
+  }
+}
+function dropped(d, device) {
+  if (d.device !== device || d.state !== 'on') return
+  d.state = 'off'; d.services = []; d.tail = null; log(d.name, 'Disconnected'); draw()
+}
+async function connect(d) {
+  d.state = 'busy'; d.error = ''; draw()
+  try {
+    await timed((async () => {
+      const server = await d.device.gatt.connect(), list = []
+      let found = []
+      try { found = await server.getPrimaryServices() } catch (e) { if (e.name !== 'NotFoundError') throw e }
+      for (const s of found) {
+        let chars = []; try { chars = await s.getCharacteristics() } catch (e) { if (e.name !== 'NotFoundError') throw e }
+        list.push({uuid: s.uuid, chars: chars.map(c => ({c, uuid: c.uuid, name: nameUuid(CHARS, c.uuid, 'Characteristic'), value: null, live: false}))})
+      }
+      d.pending = list
+    })(), 25000, 'No answer. It may be out of range or busy.')
+    d.services = d.pending; d.state = 'on'; log(d.name, 'Connected')
+  } catch (e) {
+    d.state = 'off'; d.error = `Couldn’t connect. ${e.message || e}`; log(d.name, d.error, true)
+    try { d.device.gatt.disconnect() } catch (x) {}
+  }
+  draw()
+}
+
+/* ---------- screen ---------- */
+function note(d) { const n = $('note'); if (n && d.id === selected) n.textContent = d.error || '' }
+function draw() {
+  $('tabs').hidden = devices.size < 2
+  $('tabs').replaceChildren(...[...devices.values()].map(d => {
+    const b = h('button', {onclick: () => { selected = d.id; draw() }}, d.name + (d.state === 'on' ? ' · connected' : ''))
+    b.setAttribute('aria-pressed', d.id === selected); return b }))
+  $('find').textContent = devices.size ? 'Find another device' : 'Find devices'
+  const d = devices.get(selected); if (!d) return
+  const button = d.state === 'on' ? h('button', {onclick: () => d.device.gatt.disconnect()}, 'Disconnect')
+    : h('button', {disabled: d.state === 'busy', onclick: () => connect(d)}, d.state === 'busy' ? 'Connecting…' : 'Connect')
+  $('device').replaceChildren(h('h2', {}, d.name), h('p', {className: 'dim'}, {on: 'Connected', off: 'Not connected', busy: 'Keep the device close and awake.'}[d.state]),
+    button, h('p', {id: 'note', className: 'err', role: 'alert'}, d.error || ''),
+    ...(d.state === 'on' && !d.services.length ? [h('p', {}, 'Connected, but it has no services this page knows. Add the device’s service IDs under Extra services, then find it again.')] : []),
+    ...d.services.flatMap(s => [h('h3', {}, nameUuid(SERVICES, s.uuid, 'Service')), ...s.chars.map(c => card(d, c))]))
+}
+function card(d, c) {
+  const p = c.c.properties, val = h('code', {className: 'val'})
+  const live = h('button', {onclick: async () => {
+    const on = !c.live
+    const r = await act(d, on ? 'Get updates' : 'Stop updates', async () => {
+      if (!c.hooked) { c.hooked = true; c.c.addEventListener('characteristicvaluechanged', () => {
+        // Reads fire this event too, and are already logged.
+        if (!c.live) return
+        c.value = bytesOf(c.c.value).slice(); c.sync(); log(d.name, `Update ${c.name}: ${show(c.value, c.uuid)}`) }) }
+      await (on ? c.c.startNotifications() : c.c.stopNotifications())
+    })
+    if (r) { c.live = on; c.sync() }
+  }})
+  c.sync = () => { val.hidden = !c.value; val.textContent = c.value ? show(c.value, c.uuid) : ''; live.textContent = c.live ? 'Stop updates' : 'Get updates' }
+  c.sync()
+  const box = h('div', {className: 'char'}, h('b', {}, c.name), h('div', {className: 'dim'}, h('code', {}, short(c.uuid))), val)
+  if (p.read || p.notify || p.indicate) box.append(h('div', {className: 'row'},
+    p.read ? h('button', {onclick: async () => {
+      const r = await act(d, 'Read', () => c.c.readValue())
+      if (r) { c.value = bytesOf(r.value).slice(); c.sync(); if (!c.live) log(d.name, `Read ${c.name}: ${show(c.value, c.uuid)}`) }
+    }}, 'Read') : null, p.notify || p.indicate ? live : null))
+  if (p.write || p.writeWithoutResponse) {
+    const input = h('input', {className: 'grow', placeholder: 'Data to send', ariaLabel: `Data to send to ${c.name}`, autocomplete: 'off', autocapitalize: 'off', spellcheck: false})
+    const kind = h('select', {ariaLabel: 'Data format'}, ...[['text', 'Text'], ['hex', 'Hex'], ['num', '0–255']].map(([value, t]) => h('option', {value}, t)))
+    const err = h('p', {className: 'err', role: 'alert'})
+    box.append(h('form', {className: 'row', onsubmit: async e => {
+      e.preventDefault(); err.textContent = ''
+      let data; try { data = encode(kind.value, input.value) } catch (x) { err.textContent = x.message; return }
+      if (data.length > 512) { err.textContent = 'Send 512 bytes or fewer.'; return }
+      const r = await act(d, 'Send', () => p.write ? (c.c.writeValueWithResponse || c.c.writeValue).call(c.c, data) : (c.c.writeValueWithoutResponse || c.c.writeValue).call(c.c, data))
+      if (r) log(d.name, `Sent ${show(data)} to ${c.name}` + (p.write ? ', device confirmed' : ', no confirmation expected'))
+    }}, input, kind, h('button', {className: 'main'}, 'Send')), err)
+  }
+  return box
+}
+
+/* ---------- demo ---------- */
+function demoBluetooth() {
+  const mk = (id, props, bytes) => Object.assign(new EventTarget(), {uuid: full(id), properties: props, value: null, bytes: Uint8Array.from(bytes || []),
+    async readValue() { return this.value = new DataView(this.bytes.slice().buffer) },
+    async writeValueWithResponse(b) { this.bytes = b.slice() }, async writeValueWithoutResponse() {},
+    async startNotifications() { this.t = setInterval(() => { this.value = new DataView(Uint8Array.of(0, 62 + Math.random() * 14).buffer); this.dispatchEvent(new Event('characteristicvaluechanged')) }, 1000) },
+    async stopNotifications() { clearInterval(this.t) }})
+  const list = [['Demo heart strap', [['180d', [mk('2a37', {notify: true})]], ['180f', [mk('2a19', {read: true}, [82])]]]],
+    ['Demo lamp', [['ffe0', [mk('ffe1', {read: true, write: true}, [111, 102, 102])]]]]]
+  let n = 0
+  return {async requestDevice() {
+    const [name, services] = list[n++ % 2]
+    const device = Object.assign(new EventTarget(), {id: name, name})
+    device.gatt = {async connect() { return {getPrimaryServices: async () => services.map(([u, c]) => ({uuid: full(u), getCharacteristics: async () => c}))} },
+      disconnect() { services.forEach(s => s[1].forEach(c => clearInterval(c.t))); device.dispatchEvent(new Event('gattserverdisconnected')) }}
+    return device
+  }}
+}
+$('demo').onclick = () => { bt = demoBluetooth(); $('help').hidden = true; $('find').disabled = false; $('status').textContent = 'Demo with pretend devices. Reload the page to leave it.' }
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(location.href); $('copied').textContent = 'Copied.' } catch (e) { $('copied').textContent = location.href } }
+
+/* ---------- start ---------- */
+try { $('ids').value = localStorage.getItem('serviceIds') || '' } catch (e) {}
+$('ids').onchange = () => { serviceIds(); try { localStorage.setItem('serviceIds', $('ids').value) } catch (e) {} }
+if (!bt) {
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1)
+  $('help').hidden = false; $('find').disabled = true
+  if (!isSecureContext) {
+    $('helptitle').textContent = 'This page needs a secure address'
+    $('helpbody').append(h('p', {}, 'Bluetooth only works when the address starts with https.'))
+  } else if (ios) {
+    $('helptitle').textContent = 'This browser can’t use Bluetooth'
+    $('helpbody').append(h('ol', {}, h('li', {}, 'Install ', h('a', {href: 'https://apps.apple.com/app/id1492822055'}, 'Bluefy'), ', a free browser that can.'), h('li', {}, 'Copy this page’s address and open it in Bluefy.')))
+  } else {
+    $('helptitle').textContent = 'This browser can’t use Bluetooth'
+    $('helpbody').append(h('p', {}, 'Open this page in Chrome or Edge.'))
+  }
+}
+</script>
+</body>
+</html>
