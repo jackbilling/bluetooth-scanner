@@ -137,25 +137,51 @@ function dropped(d, device) {
   if (d.device !== device || d.state !== 'on') return
   d.state = 'off'; d.services = []; d.tail = null; log(d.name, 'Disconnected'); draw()
 }
+// One connection attempt: open GATT and list what the device offers. Throws on failure.
+async function openGatt(d) {
+  await timed((async () => {
+    const server = await d.device.gatt.connect(), list = []
+    let found = []
+    try { found = await server.getPrimaryServices() } catch (e) { if (e.name !== 'NotFoundError') throw e }
+    for (const s of found) {
+      let chars = []; try { chars = await s.getCharacteristics() } catch (e) { if (e.name !== 'NotFoundError') throw e }
+      list.push({uuid: s.uuid, chars: chars.map(c => ({c, uuid: c.uuid, name: nameUuid(CHARS, c.uuid, 'Characteristic'), value: null, live: false}))})
+    }
+    d.pending = list
+  })(), 25000, 'No answer. It may be out of range or busy.')
+  d.services = d.pending; d.state = 'on'; log(d.name, 'Connected')
+}
 async function connect(d) {
   d.state = 'busy'; d.error = ''; draw()
-  try {
-    await timed((async () => {
-      const server = await d.device.gatt.connect(), list = []
-      let found = []
-      try { found = await server.getPrimaryServices() } catch (e) { if (e.name !== 'NotFoundError') throw e }
-      for (const s of found) {
-        let chars = []; try { chars = await s.getCharacteristics() } catch (e) { if (e.name !== 'NotFoundError') throw e }
-        list.push({uuid: s.uuid, chars: chars.map(c => ({c, uuid: c.uuid, name: nameUuid(CHARS, c.uuid, 'Characteristic'), value: null, live: false}))})
-      }
-      d.pending = list
-    })(), 25000, 'No answer. It may be out of range or busy.')
-    d.services = d.pending; d.state = 'on'; log(d.name, 'Connected')
-  } catch (e) {
+  try { await openGatt(d) }
+  catch (e) {
     d.state = 'off'; d.error = `Couldn’t connect. ${e.message || e}`; log(d.name, d.error, true)
     try { d.device.gatt.disconnect() } catch (x) {}
   }
   draw()
+}
+// Keep retrying until the device answers or the user stops. Helps with devices that sleep or are busy.
+async function forceConnect(d) {
+  d.forcing = true; d.stop = false; d.attempt = 0; d.error = ''; d.state = 'busy'; draw()
+  while (!d.stop) {
+    d.attempt++; draw()
+    try { await openGatt(d); break }
+    catch (e) {
+      try { d.device.gatt.disconnect() } catch (x) {}
+      if (d.stop) break
+      log(d.name, `Attempt ${d.attempt} failed. ${e.message || e} Retrying…`, true)
+      const wait = Math.min(1000 * d.attempt, 5000)
+      // Stop can resolve this early, so the loop exits at once instead of waiting out the backoff.
+      await new Promise(r => { d.wake = r; d.retry = setTimeout(r, wait) })
+    }
+  }
+  d.forcing = false
+  if (d.state !== 'on') { d.state = 'off'; log(d.name, `Stopped after ${d.attempt} attempt${d.attempt === 1 ? '' : 's'}.`) }
+  draw()
+}
+function stopForce(d) {
+  d.stop = true; clearTimeout(d.retry); d.wake?.()
+  try { d.device.gatt.disconnect() } catch (x) {}
 }
 
 /* ---------- screen ---------- */
@@ -167,10 +193,16 @@ function draw() {
     b.setAttribute('aria-pressed', d.id === selected); return b }))
   $('find').textContent = devices.size ? 'Find another device' : 'Find devices'
   const d = devices.get(selected); if (!d) return
-  const button = d.state === 'on' ? h('button', {onclick: () => d.device.gatt.disconnect()}, 'Disconnect')
-    : h('button', {disabled: d.state === 'busy', onclick: () => connect(d)}, d.state === 'busy' ? 'Connecting…' : 'Connect')
-  $('device').replaceChildren(h('h2', {}, d.name), h('p', {className: 'dim'}, {on: 'Connected', off: 'Not connected', busy: 'Keep the device close and awake.'}[d.state]),
-    button, h('p', {id: 'note', className: 'err', role: 'alert'}, d.error || ''),
+  let controls
+  if (d.state === 'on') controls = [h('button', {onclick: () => d.device.gatt.disconnect()}, 'Disconnect')]
+  else if (d.forcing) controls = [h('button', {className: 'main', onclick: () => stopForce(d)}, 'Stop trying')]
+  else if (d.state === 'busy') controls = [h('button', {disabled: true}, 'Connecting…')]
+  else controls = [h('button', {onclick: () => connect(d)}, 'Connect'),
+                   h('button', {onclick: () => forceConnect(d), title: 'Keeps retrying until the device answers.'}, 'Force connect')]
+  const status = d.forcing ? `Still trying… attempt ${d.attempt}. Keep the device close and awake.`
+    : {on: 'Connected', off: 'Not connected', busy: 'Keep the device close and awake.'}[d.state]
+  $('device').replaceChildren(h('h2', {}, d.name), h('p', {className: 'dim'}, status),
+    h('div', {className: 'row'}, ...controls), h('p', {id: 'note', className: 'err', role: 'alert'}, d.error || ''),
     ...(d.state === 'on' && !d.services.length ? [h('p', {}, 'Connected, but it has no services this page knows. Add the device’s service IDs under Extra services, then find it again.')] : []),
     ...d.services.flatMap(s => [h('h3', {}, nameUuid(SERVICES, s.uuid, 'Service')), ...s.chars.map(c => card(d, c))]))
 }
