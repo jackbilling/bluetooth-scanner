@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Show &amp; play media</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:#eef1f0;--panel:#fbfcfb;--line:#cbd5d1;--ink:#17211f;--dim:#53625d;--accent:#0b6b58;--on:#fff;--sel:#dcebe5;--bad:#a8321f}
+@media(prefers-color-scheme:dark){:root{--bg:#141a1b;--panel:#1c2425;--line:#3a4a4b;--ink:#e4ebe8;--dim:#9babA6;--accent:#5fd0b3;--on:#0c1f1a;--sel:#24393a;--bad:#ff9c87}}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;-webkit-text-size-adjust:100%}
+.wrap{max-width:680px;margin:auto;padding:calc(18px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+h1{font-size:26px;margin:0 0 4px;line-height:1.15}h3{font-size:17px;margin:0 0 10px}p{margin:6px 0}a{color:var(--accent)}
+.dim{color:var(--dim)}small{font-size:13px}
+button,.btn{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 14px;min-height:46px;cursor:pointer;touch-action:manipulation;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+button:disabled{opacity:.5}
+.main{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:600}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+section{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+video,audio,img.preview{width:100%;margin-top:12px;border-radius:10px;background:#000}
+img.preview{max-height:300px;object-fit:contain}
+.notice{background:var(--sel);border-radius:12px;padding:14px 16px;margin:16px 0}.notice ul{padding-left:20px;margin:8px 0}.notice li{margin:5px 0}
+/* Full-screen image stage: an in-page overlay, because iPhone has no real full screen for images. */
+.stage{position:fixed;inset:0;background:#000;display:none;z-index:9;touch-action:none}
+.stage.on{display:block}
+.stage img{position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%}
+.stage .zone{position:absolute;top:0;bottom:0;width:40%;border:0;background:transparent;cursor:pointer}
+.stage .left{left:0}.stage .right{right:0}
+.stage .bar{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;color:#fff;font-size:15px;background:linear-gradient(#000a,#0000);z-index:1}
+.stage .bar button{background:#ffffff26;border:0;color:#fff;border-radius:8px}
+</style>
+</head>
+<body><div class="wrap">
+<p><a href="./">&larr; Bluetooth scanner</a></p>
+<h1>Show &amp; play</h1>
+<p class="dim">Put images and video on a TV, and play audio through a connected speaker.</p>
+
+<div class="notice">
+ <b>How this reaches a TV</b>
+ <ul>
+  <li><b>Video:</b> tap <b>Send to TV</b> to stream to an Apple TV or AirPlay-2 smart TV (works in Safari and Bluefy).</li>
+  <li><b>Images &amp; anything else:</b> open it full screen here, then turn on <b>Screen Mirroring</b> in your phone’s Control Centre to show your screen on the TV.</li>
+  <li>A web page can’t cast straight to Chromecast or older TVs. Those need the TV’s own app or screen mirroring.</li>
+ </ul>
+</div>
+
+<section>
+ <h3>Images</h3>
+ <div class="row">
+  <label class="btn main">Choose images<input id="imgPick" type="file" accept="image/*" multiple hidden></label>
+  <button id="imgShow" disabled>Show full screen</button>
+ </div>
+ <p id="imgInfo" class="dim">Pick one or more pictures. Tap the sides to move between them.</p>
+ <img id="imgPrev" class="preview" hidden alt="Selected picture">
+</section>
+
+<section>
+ <h3>Video</h3>
+ <label class="btn main">Choose a video<input id="vidPick" type="file" accept="video/*" hidden></label>
+ <video id="vid" controls playsinline x-webkit-airplay="allow" hidden></video>
+ <div class="row"><button id="vidTV" hidden>Send to TV</button></div>
+ <p id="vidInfo" class="dim">Pick a video, then play it here or send it to the TV.</p>
+</section>
+
+<section>
+ <h3>Audio</h3>
+ <label class="btn main">Choose audio<input id="audPick" type="file" accept="audio/*" hidden></label>
+ <audio id="aud" controls hidden></audio>
+ <p id="audInfo" class="dim"></p>
+ <p class="dim">Plays through your phone’s current output. To use a Bluetooth speaker, pair it in your phone’s Settings first and the sound follows it.</p>
+</section>
+</div>
+
+<div id="stage" class="stage" aria-hidden="true">
+ <div class="bar"><span id="stageCount"></span><button id="stageClose">Close</button></div>
+ <img id="stageImg" alt="">
+ <button class="zone left" id="stagePrev" aria-label="Previous picture"></button>
+ <button class="zone right" id="stageNext" aria-label="Next picture"></button>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id)
+let urls = [], shots = [], at = 0   // urls: image object URLs; one media url per <video>/<audio>
+
+const freeImages = () => { urls.forEach(URL.revokeObjectURL); urls = [] }
+$('imgPick').onchange = e => {
+  freeImages()
+  urls = [...e.target.files].map(f => URL.createObjectURL(f))
+  const n = urls.length
+  $('imgShow').disabled = !n
+  $('imgInfo').textContent = n ? `${n} picture${n === 1 ? '' : 's'} ready. Tap “Show full screen”, then mirror your screen to the TV.` : 'No pictures chosen.'
+  $('imgPrev').hidden = !n
+  if (n) $('imgPrev').src = urls[0]
+}
+
+/* ---- full-screen image stage ---- */
+function openStage(i = 0) { if (!urls.length) return; at = i; paint(); $('stage').classList.add('on'); $('stage').setAttribute('aria-hidden', 'false'); document.body.style.overflow = 'hidden' }
+function closeStage() { $('stage').classList.remove('on'); $('stage').setAttribute('aria-hidden', 'true'); document.body.style.overflow = '' }
+function step(d) { at = (at + d + urls.length) % urls.length; paint() }
+function paint() { $('stageImg').src = urls[at]; $('stageCount').textContent = `${at + 1} / ${urls.length}` }
+$('imgShow').onclick = () => openStage(0)
+$('stageClose').onclick = closeStage
+$('stagePrev').onclick = () => step(-1)
+$('stageNext').onclick = () => step(1)
+addEventListener('keydown', e => {
+  if (!$('stage').classList.contains('on')) return
+  if (e.key === 'Escape') closeStage()
+  if (e.key === 'ArrowRight') step(1)
+  if (e.key === 'ArrowLeft') step(-1)
+})
+
+/* ---- video, with AirPlay / Remote Playback ---- */
+const vid = $('vid')
+function loadMedia(el, infoId, file) {
+  if (el.dataset.url) URL.revokeObjectURL(el.dataset.url)
+  const url = URL.createObjectURL(file)
+  el.dataset.url = url; el.dataset.name = file.name; el.src = url; el.hidden = false
+  const info = $(infoId); if (info) info.textContent = file.name
+}
+$('vidPick').onchange = e => {
+  const f = e.target.files[0]; if (!f) return
+  loadMedia(vid, 'vidInfo', f)
+  // Show the TV button when the browser offers any way to pick a target.
+  $('vidTV').hidden = !(vid.webkitShowPlaybackTargetPicker || (vid.remote && vid.remote.prompt))
+}
+$('vidTV').onclick = () => {
+  if (vid.webkitShowPlaybackTargetPicker) vid.webkitShowPlaybackTargetPicker()
+  else if (vid.remote && vid.remote.prompt) vid.remote.prompt().catch(() => {})
+  else $('vidInfo').textContent = 'This browser can’t open a TV picker. Use screen mirroring instead.'
+}
+vid.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
+  $('vidInfo').textContent = vid.webkitCurrentPlaybackTargetIsWireless ? 'Playing on the TV.' : (vid.dataset.name || '')
+})
+
+/* ---- audio ---- */
+$('audPick').onchange = e => { const f = e.target.files[0]; if (f) { loadMedia($('aud'), 'audInfo', f); $('aud').hidden = false } }
+}
+</script>
+</body>
+</html>
